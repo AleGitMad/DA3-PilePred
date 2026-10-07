@@ -14,6 +14,7 @@ uvicorn
 requests
 typer
 pillow
+rasterio
 omegaconf
 evo
 e3nn

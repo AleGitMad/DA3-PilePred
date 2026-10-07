@@ -1,0 +1,15 @@
+{
+  "checkpoint": "/data/waste/volume-estimation/output/da3metric/ft/best_model.pth",
+  "checkpoint_epoch": 94,
+  "checkpoint_best_mae": 0.9103584402639952,
+  "data_root": "/data/waste/volume-estimation/dfc23/track2",
+  "split": "train",
+  "model_name": "da3metric-large-ndsm",
+  "max_depth": 80.0,
+  "num_val_samples": 1773,
+  "val_loss": 6.842522396243008,
+  "s1": 0.05916738327980247,
+  "delta1": 0.13773227107043487,
+  "MAE": 5.537353708248128,
+  "rmse": 8.633629779401733
+}

@@ -1,0 +1,14 @@
+{
+  "checkpoint": "/data/waste/volume-estimation/output/da3metric_joint/20260511_202034/best_model.pth",
+  "checkpoint_epoch": 33,
+  "checkpoint_best_mae": 2.0946834039590927,
+  "dfc19_data_root": "/data/waste/volume-estimation/dfc19",
+  "model_name": "da3metric-large-ndsm",
+  "max_depth": 80.0,
+  "num_val_samples": 694,
+  "val_loss": 3.124118423597379,
+  "s1": 0.3054838566617532,
+  "delta1": 0.6039329279552806,
+  "MAE": 1.5954930894076824,
+  "rmse": 2.693698388609019
+}
