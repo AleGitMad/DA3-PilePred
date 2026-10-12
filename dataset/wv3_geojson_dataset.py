@@ -18,7 +18,7 @@ RGB_BANDS = (5, 3, 2)
 
 
 class WV3GeoJSONDataset(Dataset):
-    """RGB/nDSM dataset backed by ``dataset_unicum_noLP.geojson``."""
+    """RGB/nDSM dataset backed by a split GeoJSON feature collection."""
 
     def __init__(
         self,
@@ -38,10 +38,17 @@ class WV3GeoJSONDataset(Dataset):
         self.max_depth = max_depth
         self.dataset_id = dataset_id
         data = json.loads(self.geojson_path.read_text())
-        self.samples = [
-            f["properties"] for f in data["features"]
-            if f["properties"].get("split") == split
-        ]
+        self.samples = []
+        for feature in data["features"]:
+            properties = feature["properties"]
+            if properties.get("split") != split:
+                continue
+
+            # dataset_split.geojson stores the feature identifier at the
+            # Feature level, while the previous dataset also had properties.id.
+            sample = properties.copy()
+            sample["feature_id"] = feature.get("id")
+            self.samples.append(sample)
         if not self.samples:
             raise RuntimeError(f"No samples with split={split!r} in {self.geojson_path}")
 
@@ -111,5 +118,8 @@ class WV3GeoJSONDataset(Dataset):
 
         rgb = self.normalize(rgb)
 
-        return {"rgb": rgb, "ndsm": target, "valid_mask": mask,
-                "name": sample.get("sample_id", sample["id"])}
+        name = sample.get("sample_id") or sample.get("id") or sample.get("feature_id")
+        if name is None:
+            raise RuntimeError(f"Sample at index {index} has no identifier")
+
+        return {"rgb": rgb, "ndsm": target, "valid_mask": mask, "name": name}

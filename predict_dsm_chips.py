@@ -136,7 +136,7 @@ def predict(model: DepthAnything3, image: torch.Tensor, process_res: int, max_de
     with context:
         output = model.model(input_tensor)
         prediction = output["ndsm"].squeeze().float().cpu().numpy()
-    return np.maximum(prediction, 0.0) * max_depth
+    return prediction * max_depth
 
 
 def image_from_array(array: np.ndarray, size: tuple[int, int]) -> Image.Image:
@@ -146,10 +146,16 @@ def image_from_array(array: np.ndarray, size: tuple[int, int]) -> Image.Image:
 
 def depth_image(depth: np.ndarray, size: tuple[int, int]) -> Image.Image:
     finite = depth[np.isfinite(depth)]
-    high = float(np.percentile(finite, 98)) if finite.size else 1.0
-    high = max(high, 1e-6)
-    normalized = np.clip(depth / high, 0.0, 1.0)
-    rgb = (colormaps["turbo"](normalized)[..., :3] * 255).astype(np.uint8)
+    if finite.size:
+        low, high = np.percentile(finite, [2, 98])
+        limit = max(abs(float(low)), abs(float(high)), 1e-6)
+    else:
+        limit = 1.0
+
+    # Keep zero at the center so negative and positive nDSM values are visible.
+    normalized = np.nan_to_num(depth / (2.0 * limit) + 0.5, nan=0.5)
+    normalized = np.clip(normalized, 0.0, 1.0)
+    rgb = (colormaps["RdBu_r"](normalized)[..., :3] * 255).astype(np.uint8)
     return Image.fromarray(rgb, mode="RGB").resize(size, Image.Resampling.LANCZOS)
 
 

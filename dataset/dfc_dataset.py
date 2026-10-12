@@ -84,22 +84,122 @@ class DFCDataset(Dataset):
         return img.resize((new_w, new_h), method)
 
     @staticmethod
+    def _target_size_for_longest_side(
+        width: int, height: int, target_size: int
+    ) -> tuple[int, int]:
+        """Return (width, height) after resizing the longest side."""
+        longest = max(width, height)
+        if longest == target_size:
+            return width, height
+
+        scale = target_size / float(longest)
+        new_w = max(1, int(round(width * scale)))
+        new_h = max(1, int(round(height * scale)))
+        return new_w, new_h
+
+    @staticmethod
+    def _resize_masked_dsm(
+        dsm: np.ndarray,
+        valid_mask: np.ndarray,
+        size: tuple[int, int],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Resize DSM without letting invalid/nodata pixels contribute.
+
+        The DSM is resized as a normalized weighted interpolation:
+
+            resize(dsm * valid) / resize(valid)
+
+        Invalid source pixels therefore have zero weight and cannot contaminate
+        neighbouring output values. The binary validity mask itself is resized
+        with nearest-neighbour interpolation.
+
+        Args:
+            dsm: 2D float32 DSM.
+            valid_mask: 2D boolean mask aligned with dsm.
+            size: output (width, height).
+
+        Returns:
+            resized_dsm, resized_valid_mask
+        """
+        new_w, new_h = size
+        h, w = dsm.shape
+
+        if (w, h) == (new_w, new_h):
+            out = np.where(valid_mask, dsm, 0.0).astype(np.float32, copy=True)
+            return out, valid_mask.astype(bool, copy=True)
+
+        valid_f = valid_mask.astype(np.float32)
+
+        # np.where is important here: it prevents NaN/sentinel nodata values
+        # from entering the interpolation numerator.
+        dsm_clean = np.where(valid_mask, dsm, 0.0).astype(np.float32)
+        numerator = dsm_clean * valid_f
+
+        # Use bilinear interpolation for both numerator and weights.
+        # Unlike bicubic/Lanczos, bilinear has non-negative weights, which makes
+        # the normalization stable and easy to interpret for masked data.
+        numerator_r = np.array(
+            Image.fromarray(numerator).resize((new_w, new_h), Image.BILINEAR),
+            dtype=np.float32,
+        )
+        weights_r = np.array(
+            Image.fromarray(valid_f).resize((new_w, new_h), Image.BILINEAR),
+            dtype=np.float32,
+        )
+
+        resized_dsm = np.zeros((new_h, new_w), dtype=np.float32)
+        eps = 1e-6
+        np.divide(
+            numerator_r,
+            weights_r,
+            out=resized_dsm,
+            where=weights_r > eps,
+        )
+
+        # Keep validity categorical: no interpolation of True/False labels.
+        mask_img = Image.fromarray(valid_mask.astype(np.uint8) * 255)
+        resized_valid_mask = (
+            np.array(
+                mask_img.resize((new_w, new_h), Image.NEAREST),
+                dtype=np.uint8,
+            )
+            > 0
+        )
+
+        # A pixel can only be valid if there was valid interpolation support.
+        resized_valid_mask &= weights_r > eps
+        resized_dsm[~resized_valid_mask] = 0.0
+
+        return resized_dsm, resized_valid_mask
+
+    @staticmethod
     def _nearest_multiple(x: int, p: int) -> int:
         down = (x // p) * p
         up = down + p
         return up if abs(up - x) <= abs(x - down) else down
 
-    def _make_divisible(self, rgb: Image.Image, dsm: np.ndarray, patch: int):
+    def _make_divisible(
+        self,
+        rgb: Image.Image,
+        dsm: np.ndarray,
+        valid_mask: np.ndarray,
+        patch: int,
+    ):
         """Round spatial dims to nearest multiple of patch size."""
         w, h = rgb.size
         new_w = max(1, self._nearest_multiple(w, patch))
         new_h = max(1, self._nearest_multiple(h, patch))
+
         if new_w != w or new_h != h:
             rgb = rgb.resize((new_w, new_h), Image.BICUBIC)
-            dsm_pil = Image.fromarray(dsm)
-            dsm_pil = dsm_pil.resize((new_w, new_h), Image.BILINEAR)
-            dsm = np.array(dsm_pil, dtype=np.float32)
-        return rgb, dsm
+            dsm, valid_mask = self._resize_masked_dsm(
+                dsm,
+                valid_mask,
+                (new_w, new_h),
+            )
+
+        return rgb, dsm, valid_mask
 
     def _match_dsm_name(self, rgb_path: Path) -> Path | None:
         """DFC19 naming: RGB files often have _RGB suffix that DSM lacks."""
@@ -129,17 +229,50 @@ class DFCDataset(Dataset):
         dsm = Image.open(dsm_path)
         dsm = np.array(dsm).astype(np.float32)
 
-        rgb = self._resize_longest_side(rgb, self.process_res)
-        dsm_pil = Image.fromarray(dsm)
-        dsm_pil = self._resize_longest_side(dsm_pil, self.process_res)
-        dsm = np.array(dsm_pil, dtype=np.float32)
+        if dsm.ndim != 2:
+            raise ValueError(
+                f"Expected a single-channel DSM, got shape {dsm.shape} "
+                f"for {dsm_path}"
+            )
 
-        rgb, dsm = self._make_divisible(rgb, dsm, PATCH_SIZE)
+        # IMPORTANT: detect invalid/nodata values BEFORE any interpolation.
+        # This preserves the information about which source pixels are valid.
+        valid_mask = (
+            np.isfinite(dsm)
+            & (dsm > -50.0)
+            & (dsm <= self.max_depth)
+        )
+
+        # Resize RGB as before.
+        rgb = self._resize_longest_side(rgb, self.process_res)
+
+        # Resize DSM and its validity mask together, excluding invalid pixels
+        # from the interpolation weights.
+        dsm_h, dsm_w = dsm.shape
+        dsm_size = self._target_size_for_longest_side(
+            dsm_w,
+            dsm_h,
+            self.process_res,
+        )
+        dsm, valid_mask = self._resize_masked_dsm(
+            dsm,
+            valid_mask,
+            dsm_size,
+        )
+
+        # Make dimensions compatible with the model patch size, still using
+        # mask-aware interpolation for the DSM.
+        rgb, dsm, valid_mask = self._make_divisible(
+            rgb,
+            dsm,
+            valid_mask,
+            PATCH_SIZE,
+        )
 
         # Keep RGB in [0, 1] while applying photometric augmentation.
         rgb_t = T.ToTensor()(rgb)
 
-        valid_mask = np.isfinite(dsm) & (dsm > -50.0) & (dsm <= self.max_depth)
+        # Invalid targets are stored as zero but remain excluded by valid_mask.
         dsm[~valid_mask] = 0.0
         dsm_t = torch.from_numpy(dsm)
         valid_mask = torch.from_numpy(valid_mask)
