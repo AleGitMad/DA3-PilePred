@@ -38,9 +38,6 @@ FT_RESUME="${FT_RESUME:-}"
 # ---------------------------------------------------------------------------
 MODEL_NAME="${MODEL_NAME:-da3metric-large-ndsm}"
 MAX_DEPTH="${MAX_DEPTH:-80.0}"
-VIS_MIN_DEPTH="${VIS_MIN_DEPTH:--50.0}"
-VIS_MAX_DEPTH="${VIS_MAX_DEPTH:-80.0}"
-VIS_LOG_SCALE="${VIS_LOG_SCALE:-0.5}"
 PROCESS_RES="${PROCESS_RES:-1024}"
 CROP_SIZE="${CROP_SIZE:-0}"
 EXTRA_DATASET_WEIGHT="${EXTRA_DATASET_WEIGHT:-0.5}"
@@ -95,9 +92,6 @@ common_args() {
         --sampling_mode "${SAMPLING_MODE}" \
         --model_name "${MODEL_NAME}" \
         --max_depth "${MAX_DEPTH}" \
-        --vis_min_depth "${VIS_MIN_DEPTH}" \
-        --vis_max_depth "${VIS_MAX_DEPTH}" \
-        --vis_log_scale "${VIS_LOG_SCALE}" \
         --process_res "${PROCESS_RES}" \
         --crop_size "${CROP_SIZE}" \
         --batch_size "${batch_size}" \

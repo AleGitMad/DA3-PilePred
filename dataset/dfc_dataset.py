@@ -14,6 +14,18 @@ IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
 
 
+def shift_valid_min_to_zero(
+    depth: np.ndarray,
+    valid_mask: np.ndarray,
+) -> np.ndarray:
+    """Shift valid DSM values so their minimum is zero."""
+    depth = depth.astype(np.float32, copy=True)
+    if np.any(valid_mask):
+        depth[valid_mask] -= np.min(depth[valid_mask])
+    depth[~valid_mask] = 0.0
+    return depth
+
+
 class DFCDataset(Dataset):
     """
     DFC19 / DFC23 dataset for nDSM regression.
@@ -240,7 +252,6 @@ class DFCDataset(Dataset):
         valid_mask = (
             np.isfinite(dsm)
             & (dsm > -50.0)
-            & (dsm <= self.max_depth)
         )
 
         # Resize RGB as before.
@@ -268,6 +279,11 @@ class DFCDataset(Dataset):
             valid_mask,
             PATCH_SIZE,
         )
+
+        # Convert each DSM to a non-negative nDSM, as in the original
+        # preprocessing: the minimum valid elevation becomes zero.
+        dsm = shift_valid_min_to_zero(dsm, valid_mask)
+        valid_mask &= dsm <= self.max_depth
 
         # Keep RGB in [0, 1] while applying photometric augmentation.
         rgb_t = T.ToTensor()(rgb)

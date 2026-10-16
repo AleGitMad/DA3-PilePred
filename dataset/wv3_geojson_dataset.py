@@ -17,6 +17,18 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 RGB_BANDS = (5, 3, 2)
 
 
+def shift_valid_min_to_zero(
+    depth: torch.Tensor,
+    valid_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Shift valid nDSM values so their minimum is zero."""
+    depth = depth.clone()
+    if valid_mask.any():
+        depth[valid_mask] -= depth[valid_mask].min()
+    depth[~valid_mask] = 0.0
+    return depth
+
+
 class WV3GeoJSONDataset(Dataset):
     """RGB/nDSM dataset backed by a split GeoJSON feature collection."""
 
@@ -92,7 +104,7 @@ class WV3GeoJSONDataset(Dataset):
         valid = np.isfinite(ndsm)
         if ndsm_nodata is not None and not np.isnan(ndsm_nodata):
             valid &= ndsm != ndsm_nodata
-        valid &= ndsm <= self.max_depth
+        valid &= ndsm > -50.0
         ndsm[~valid] = 0.0
         target = torch.from_numpy(ndsm).unsqueeze(0)
         mask = torch.from_numpy(valid).unsqueeze(0)
@@ -103,6 +115,9 @@ class WV3GeoJSONDataset(Dataset):
         rgb = self._resize(rgb, (height, width), "bilinear")
         target = self._resize(target, (height, width), "bilinear").squeeze(0)
         mask = self._resize(mask.float(), (height, width), "nearest").squeeze(0).bool()
+        target = shift_valid_min_to_zero(target, mask)
+        mask &= target <= self.max_depth
+        target[~mask] = 0.0
         if self.augment:
             if random.random() > 0.5:
                 rgb, target, mask = TF.hflip(rgb), TF.hflip(target), TF.hflip(mask)

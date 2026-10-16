@@ -12,7 +12,7 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
-from matplotlib.colors import LinearSegmentedColormap
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch.cuda.amp import GradScaler, autocast
@@ -48,9 +48,6 @@ def arguments() -> argparse.Namespace:
     p.add_argument("--num_workers", type=int, default=4)
     p.add_argument("--model_name", default="da3metric-large-ndsm")
     p.add_argument("--max_depth", type=float, default=80.0)
-    p.add_argument("--vis_min_depth", type=float, default=-50.0)
-    p.add_argument("--vis_max_depth", type=float, default=None)
-    p.add_argument("--vis_log_scale", type=float, default=0.5)
     p.add_argument("--batch_size", type=int, default=4)
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--lr", type=float, default=5e-5)
@@ -76,92 +73,33 @@ def arguments() -> argparse.Namespace:
 
 IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406])
 IMAGENET_STD = torch.tensor([0.229, 0.224, 0.225])
-METRIC_KEYS = (
-    "MAE",
-    "rmse",
-    "signed_s1",
-    "signed_delta1",
-    "protected_s1",
-    "protected_delta1",
-)
-SIGNED_NDSM_CMAP = LinearSegmentedColormap.from_list(
-    "signed_ndsm",
-    (
-        (0.00, "#163b9f"),  # most negative: deep blue
-        (0.25, "#249dd8"),  # negative: cyan-blue
-        (0.50, "#32a852"),  # zero: green
-        (0.75, "#f28e2b"),  # positive: orange
-        (1.00, "#b2182b"),  # most positive: deep red
-    ),
-)
 
 
-def colorize_signed(
-    value: torch.Tensor,
-    vmin: float,
-    vmax: float,
-    log_scale: float,
-) -> torch.Tensor:
+def colorize(value: torch.Tensor, vmin: float = 0.0, vmax: float | None = None) -> torch.Tensor:
     array = value.detach().float().cpu().numpy()
-    normalized = np.empty_like(array)
-    negative = array < 0.0
-    negative_strength = np.log1p(-array[negative] / log_scale) / np.log1p(
-        -vmin / log_scale
-    )
-    positive_strength = np.log1p(array[~negative] / log_scale) / np.log1p(
-        vmax / log_scale
-    )
-    normalized[negative] = 0.5 * (1.0 - negative_strength)
-    normalized[~negative] = 0.5 + 0.5 * positive_strength
-    normalized = np.clip(normalized, 0.0, 1.0)
-    colors = SIGNED_NDSM_CMAP(normalized)[..., :3]
-    return torch.from_numpy(colors).permute(2, 0, 1).float()
+    vmax = float(array.max()) if vmax is None else vmax
+    if vmax - vmin > 1e-6:
+        array = np.clip((array - vmin) / (vmax - vmin), 0.0, 1.0)
+    else:
+        array = np.zeros_like(array)
+    return torch.from_numpy(plt.get_cmap("turbo")(array)[..., :3]).permute(2, 0, 1).float()
 
 
-def add_visuals(
-    writer,
-    prefix,
-    rgb,
-    target,
-    prediction,
-    valid,
-    step,
-    vis_min_depth,
-    vis_max_depth,
-    vis_log_scale,
-):
+def add_visuals(writer, prefix, rgb, target, prediction, valid, step):
     mean = IMAGENET_MEAN.to(rgb.device).view(3, 1, 1)
     std = IMAGENET_STD.to(rgb.device).view(3, 1, 1)
     image = (rgb[0] * std + mean).clamp(0, 1).cpu()
     gt = target[0].detach().clone()
-    pred = prediction[0].detach().clone()
+    pred = prediction[0].detach()
     mask = valid[0].detach()
     gt[~mask] = 0.0
-    pred[~mask] = 0.0
-    gt_color = colorize_signed(
-        gt, vis_min_depth, vis_max_depth, vis_log_scale
-    )
-    pred_color = colorize_signed(
-        pred, vis_min_depth, vis_max_depth, vis_log_scale
-    )
-    invalid = ~mask.cpu()
-    gt_color[:, invalid] = 0.0
-    pred_color[:, invalid] = 0.0
-
+    vmax = max(float(gt.max()), float(pred.max()), 1e-6)
+    difference = (pred - target[0]).abs()
+    difference[~mask] = 0.0
     writer.add_image(f"{prefix}/1_rgb", image, step)
-    writer.add_image(f"{prefix}/2_ndsm_gt", gt_color, step)
-    writer.add_image(f"{prefix}/3_ndsm_pred", pred_color, step)
-
-
-def format_metrics(metrics: dict[str, float]) -> str:
-    return (
-        f"loss={metrics['loss']:.4f} MAE={metrics['MAE']:.4f} "
-        f"RMSE={metrics['rmse']:.4f} "
-        f"signed_s1={metrics['signed_s1']:.4f} "
-        f"signed_delta1={metrics['signed_delta1']:.4f} "
-        f"protected_s1={metrics['protected_s1']:.4f} "
-        f"protected_delta1={metrics['protected_delta1']:.4f}"
-    )
+    writer.add_image(f"{prefix}/2_ndsm_gt", colorize(gt, 0.0, vmax), step)
+    writer.add_image(f"{prefix}/3_ndsm_pred", colorize(pred, 0.0, vmax), step)
+    writer.add_image(f"{prefix}/4_ndsm_diff", colorize(difference, 0.0, max(float(difference.max()), 1e-6)), step)
 
 
 def load_model(args, device):
@@ -204,24 +142,17 @@ def init_head_bias(model, datasets, max_depth: float, weights=(0.5, 0.5), num_sa
         print("[!] No valid pixels found for head bias initialization")
         return
     mean_depth = total / count
-    bias = float(mean_depth / max_depth)
-
+    probability = float(np.clip(mean_depth / max_depth, 0.001, 0.999))
+    bias = float(np.log(probability / (1.0 - probability)))
     last_conv = model.model.head.scratch.output_conv2[-1]
     if last_conv.bias is not None:
         last_conv.bias.fill_(bias)
-
-    print(
-        f"[*] Head bias initialized to {bias:.4f} "
-        f"(weighted mean target={mean_depth:.3f}m)"
-    )
+    print(f"[*] Head bias initialized to {bias:.4f} (weighted mean target={mean_depth:.3f}m)")
 
 
 def run_epoch(model, loader, optimizer, scheduler, criterion, device, args, train, scaler, amp_dtype, writer, epoch, prefix):
     model.train(train)
-    totals = {
-        key: 0.0
-        for key in ("loss", *METRIC_KEYS)
-    }
+    totals = {k: 0.0 for k in ("loss", "MAE", "rmse", "s1", "delta1")}
     count = 0
     context = torch.enable_grad() if train else torch.no_grad()
     with context:
@@ -250,32 +181,21 @@ def run_epoch(model, loader, optimizer, scheduler, criterion, device, args, trai
                 scheduler.step()
             metrics = eval_depth(pred, target, valid)
             totals["loss"] += loss.item()
-            for key in METRIC_KEYS:
+            for key in ("MAE", "rmse", "s1", "delta1"):
                 totals[key] += metrics[key]
             count += 1
-            if train and batch_index % args.log_interval == 0:
+            if writer is not None and train and batch_index % args.log_interval == 0:
                 step = (epoch - 1) * len(loader) + batch_index
-                batch_metrics = {"loss": loss.item(), **metrics}
-                tqdm.write(
-                    f"{prefix} epoch {epoch} [{batch_index}/{len(loader)}] "
-                    f"{format_metrics(batch_metrics)}"
-                )
-                if writer is not None:
-                    writer.add_scalar("train/loss", loss.item(), step)
-                    for key in METRIC_KEYS:
-                        writer.add_scalar(f"train/{key}", metrics[key], step)
-                    writer.add_scalar("train/lr", optimizer.param_groups[0]["lr"], step)
+                writer.add_scalar("train/loss", loss.item(), step)
+                for key in ("MAE", "rmse", "s1", "delta1"):
+                    writer.add_scalar(f"train/{key}", metrics[key], step)
+                writer.add_scalar("train/lr", optimizer.param_groups[0]["lr"], step)
             if writer is not None and train and batch_index % args.log_img_interval == 0:
                 add_visuals(writer, "train_vis", rgb, target, pred, valid,
-                            (epoch - 1) * len(loader) + batch_index,
-                            args.vis_min_depth, args.vis_max_depth,
-                            args.vis_log_scale)
+                            (epoch - 1) * len(loader) + batch_index)
 
         if writer is not None and not train and count:
-            add_visuals(
-                writer, f"{prefix}_vis", rgb, target, pred, valid, epoch,
-                args.vis_min_depth, args.vis_max_depth, args.vis_log_scale,
-            )
+            add_visuals(writer, f"{prefix}_vis", rgb, target, pred, valid, epoch)
             for key, value in totals.items():
                 writer.add_scalar(f"{prefix}/{key}", value / count, epoch)
     return {key: value / max(count, 1) for key, value in totals.items()}
@@ -287,12 +207,6 @@ def main() -> None:
         raise SystemExit("extra_dataset_weight must be between 0 and 1")
     if args.val_interval < 1 or args.save_interval < 1:
         raise SystemExit("val_interval and save_interval must be positive")
-    if args.vis_max_depth is None:
-        args.vis_max_depth = args.max_depth
-    if not args.vis_min_depth < 0.0 < args.vis_max_depth:
-        raise SystemExit("visualization depth range must contain zero")
-    if args.vis_log_scale <= 0.0:
-        raise SystemExit("vis_log_scale must be positive")
     if args.crop_size <= 0:
         args.crop_size = None
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
@@ -392,11 +306,7 @@ def main() -> None:
             model, train_loader, optimizer, scheduler, criterion, device, args,
             True, scaler, amp_dtype, writer, epoch, "train",
         )
-        print(
-            f"Epoch {epoch}: train {format_metrics(train_metrics)} "
-            f"({time.time()-started:.1f}s)",
-            flush=True,
-        )
+        print(f"Epoch {epoch}: train MAE={train_metrics['MAE']:.3f} ({time.time()-started:.1f}s)")
         if epoch % args.val_interval == 0:
             m19 = run_epoch(
                 model, val19_loader, optimizer, scheduler, criterion, device, args,
@@ -407,9 +317,7 @@ def main() -> None:
                 False, scaler, amp_dtype, writer, epoch, "val_wv3",
             )
             score = (1 - args.extra_dataset_weight) * m19["MAE"] + args.extra_dataset_weight * mwv3["MAE"]
-            print(f"Epoch {epoch}: val DFC19 {format_metrics(m19)}", flush=True)
-            print(f"Epoch {epoch}: val WV3 {format_metrics(mwv3)}", flush=True)
-            print(f"Epoch {epoch}: joint MAE={score:.4f}", flush=True)
+            print(f"Epoch {epoch}: DFC19 MAE={m19['MAE']:.3f} | WV3 MAE={mwv3['MAE']:.3f} | joint={score:.3f}")
             writer.add_scalar("val/joint_mae", score, epoch)
             if score < best:
                 best = score; stale = 0

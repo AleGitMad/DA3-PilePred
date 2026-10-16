@@ -22,7 +22,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from depth_anything_3.api import DepthAnything3
 from dataset.wv3_geojson_dataset import WV3GeoJSONDataset
 from train_ndsm_geojson import (
-    IMAGENET_MEAN, IMAGENET_STD, METRIC_KEYS, colorize_signed,
+    IMAGENET_MEAN, IMAGENET_STD, colorize,
 )
 from util.metric_dsm import eval_depth
 
@@ -30,6 +30,7 @@ from util.metric_dsm import eval_depth
 DEFAULT_CHECKPOINT = "/data/waste/volume-estimation/output/da3metric/geojson_joint/ft/best_model.pth"
 DEFAULT_GEOJSON = "/data/waste/volume-estimation/dataset/processed/dataset_split.geojson"
 DEFAULT_STATS = "/data/waste/volume-estimation/dataset/processed/wv3_rgb_stats.json"
+METRIC_KEYS = ("MAE", "rmse", "s1", "delta1")
 
 
 def parse_args():
@@ -41,9 +42,7 @@ def parse_args():
     p.add_argument("--split", default="test")
     p.add_argument("--process_res", type=int, default=1024)
     p.add_argument("--max_depth", type=float, default=80.0)
-    p.add_argument("--vis_min_depth", type=float, default=-50.0)
     p.add_argument("--vis_max_depth", type=float, default=80.0)
-    p.add_argument("--vis_log_scale", type=float, default=0.5)
     p.add_argument("--model_name", default="da3metric-large-ndsm")
     p.add_argument("--num_workers", type=int, default=2)
     p.add_argument("--rank_count", type=int, default=20,
@@ -56,16 +55,16 @@ def safe_name(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name)).strip("._") or "sample"
 
 
-def save_color(value, path, vmin, vmax, log_scale, valid=None):
-    color = colorize_signed(torch.as_tensor(value), vmin, vmax, log_scale)
+def save_color(value, path, vmax, valid=None):
+    color = colorize(torch.as_tensor(value), 0.0, vmax)
     arr = (color.permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
     if valid is not None:
         arr[~valid] = 0
     Image.fromarray(arr).save(path)
 
 
-def color_array(value, vmin, vmax, log_scale, valid=None):
-    color = colorize_signed(torch.as_tensor(value), vmin, vmax, log_scale)
+def color_array(value, vmax, valid=None):
+    color = colorize(torch.as_tensor(value), 0.0, vmax)
     arr = (color.permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
     if valid is not None:
         arr[~valid] = 0
@@ -76,20 +75,17 @@ def save_comparison_group(sides, path, args):
     """Save one L/R montage; each side contains RGB, GT, prediction and residual."""
     from PIL import ImageDraw
 
-    residual_limit = max(abs(args.vis_min_depth), abs(args.vis_max_depth))
+    residual_limit = args.vis_max_depth
     rendered = []
     for side, rgb, gt, pred, valid in sides:
         panels = [
             ("RGB", (rgb.permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)),
-            ("GT (m)", color_array(gt, args.vis_min_depth, args.vis_max_depth,
-                                    args.vis_log_scale, valid)),
+            ("GT (m)", color_array(gt, args.vis_max_depth, valid)),
             # Show the model output everywhere, including pixels where GT is nodata.
             ("Prediction (m; nodata included)",
-             color_array(pred, args.vis_min_depth, args.vis_max_depth,
-                         args.vis_log_scale)),
-            (f"Difference (m), fixed ±{residual_limit:g}",
-             color_array(pred - gt, -residual_limit, residual_limit,
-                         args.vis_log_scale, valid)),
+             color_array(pred, args.vis_max_depth)),
+            (f"Absolute difference (m), fixed 0–{residual_limit:g}",
+             color_array(np.abs(pred - gt), residual_limit, valid)),
         ]
         rendered.append((side, panels))
     height, width = rendered[0][1][0][1].shape[:2]
@@ -111,8 +107,8 @@ def save_comparison_group(sides, path, args):
 
 def main():
     args = parse_args()
-    if not args.vis_min_depth < 0 < args.vis_max_depth or args.vis_log_scale <= 0:
-        raise SystemExit("Visualization range must contain zero and log scale must be positive")
+    if args.vis_max_depth <= 0:
+        raise SystemExit("vis_max_depth must be positive")
     out = Path(args.output_dir)
     if args.rank_count < 1:
         raise SystemExit("rank_count must be positive")
