@@ -17,20 +17,13 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 RGB_BANDS = (5, 3, 2)
 
 
-def shift_valid_min_to_zero(
-    depth: torch.Tensor,
-    valid_mask: torch.Tensor,
-) -> torch.Tensor:
-    """Shift valid nDSM values so their minimum is zero."""
-    depth = depth.clone()
-    if valid_mask.any():
-        depth[valid_mask] -= depth[valid_mask].min()
-    depth[~valid_mask] = 0.0
-    return depth
-
-
 class WV3GeoJSONDataset(Dataset):
-    """RGB/nDSM dataset backed by a split GeoJSON feature collection."""
+    """RGB/nDSM dataset backed by a split GeoJSON feature collection.
+
+    The two stereo views in ``dataset_dual_split.geojson`` are treated as
+    separate RGB samples and share the nDSM referenced by ``ndsm_path``.
+    Features without a split (the spatial buffer/embargo) are ignored.
+    """
 
     def __init__(
         self,
@@ -42,19 +35,39 @@ class WV3GeoJSONDataset(Dataset):
         crop_size: int | None = None,
         max_depth: float = 80.0,
         dataset_id: int = 1,
+        min_depth: float = -50.0,
     ):
         self.geojson_path = Path(geojson_path)
         self.process_res = process_res
         self.augment = augment
         self.crop_size = crop_size
+        self.min_depth = min_depth
         self.max_depth = max_depth
         self.dataset_id = dataset_id
+        if self.min_depth >= self.max_depth:
+            raise ValueError("min_depth must be smaller than max_depth")
+
         data = json.loads(self.geojson_path.read_text())
+        if data.get("type") != "FeatureCollection" or not isinstance(
+            data.get("features"), list
+        ):
+            raise ValueError(f"Invalid GeoJSON FeatureCollection: {self.geojson_path}")
+
         self.samples = []
         for feature in data["features"]:
-            properties = feature["properties"]
+            properties = feature.get("properties") or {}
             if properties.get("split") != split:
                 continue
+
+            missing = {
+                key for key in ("image_path", "ndsm_path") if not properties.get(key)
+            }
+            if missing:
+                feature_id = feature.get("id", "<unknown>")
+                raise ValueError(
+                    f"Feature {feature_id!r} is missing required properties: "
+                    f"{', '.join(sorted(missing))}"
+                )
 
             # dataset_split.geojson stores the feature identifier at the
             # Feature level, while the previous dataset also had properties.id.
@@ -81,6 +94,24 @@ class WV3GeoJSONDataset(Dataset):
         kwargs = {} if mode == "nearest" else {"align_corners": False}
         return torch.nn.functional.interpolate(image.unsqueeze(0), size=size, mode=mode, **kwargs).squeeze(0)
 
+    @classmethod
+    def _resize_masked_target(
+        cls,
+        target: torch.Tensor,
+        mask: torch.Tensor,
+        size: tuple[int, int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Resize nDSM without mixing nodata zeros into valid pixels."""
+        weights = cls._resize(mask.float(), size, "bilinear")
+        numerator = cls._resize(target * mask, size, "bilinear")
+        resized_mask = cls._resize(mask.float(), size, "nearest").bool()
+        resized_mask &= weights > 1e-6
+        resized_target = torch.zeros_like(numerator)
+        resized_target[resized_mask] = (
+            numerator[resized_mask] / weights[resized_mask]
+        )
+        return resized_target, resized_mask
+
     def __getitem__(self, index: int):
         sample = self.samples[index]
         image_path = self.geojson_path.parent / sample["image_path"]
@@ -104,7 +135,7 @@ class WV3GeoJSONDataset(Dataset):
         valid = np.isfinite(ndsm)
         if ndsm_nodata is not None and not np.isnan(ndsm_nodata):
             valid &= ndsm != ndsm_nodata
-        valid &= ndsm > -50.0
+        valid &= (ndsm >= self.min_depth) & (ndsm <= self.max_depth)
         ndsm[~valid] = 0.0
         target = torch.from_numpy(ndsm).unsqueeze(0)
         mask = torch.from_numpy(valid).unsqueeze(0)
@@ -113,11 +144,11 @@ class WV3GeoJSONDataset(Dataset):
         height = max(PATCH_SIZE, round(rgb.shape[-2] * scale / PATCH_SIZE) * PATCH_SIZE)
         width = max(PATCH_SIZE, round(rgb.shape[-1] * scale / PATCH_SIZE) * PATCH_SIZE)
         rgb = self._resize(rgb, (height, width), "bilinear")
-        target = self._resize(target, (height, width), "bilinear").squeeze(0)
-        mask = self._resize(mask.float(), (height, width), "nearest").squeeze(0).bool()
-        target = shift_valid_min_to_zero(target, mask)
-        mask &= target <= self.max_depth
-        target[~mask] = 0.0
+        target, mask = self._resize_masked_target(
+            target, mask, (height, width)
+        )
+        target = target.squeeze(0)
+        mask = mask.squeeze(0)
         if self.augment:
             if random.random() > 0.5:
                 rgb, target, mask = TF.hflip(rgb), TF.hflip(target), TF.hflip(mask)

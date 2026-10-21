@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Two-phase joint training on DFC19 + WV3 GeoJSON.
+# Two-phase joint training on DFC19 + WV3/DBGT GeoJSON.
 #   ./train_ndsm_geojson.sh                  # TL followed by FT
 #   RUN_TL=false ./train_ndsm_geojson.sh     # skip TL, use existing TL weights
 #   RUN_FT=false ./train_ndsm_geojson.sh     # run only TL
@@ -10,9 +10,9 @@ set -euo pipefail
 # Data and output
 # ---------------------------------------------------------------------------
 DFC19_ROOT="/data/waste/volume-estimation/dfc19"
-GEOJSON="/data/waste/volume-estimation/dataset/processed/dataset_split.geojson"
-RGB_STATS="/data/waste/volume-estimation/dataset/processed/wv3_rgb_stats.json"
-OUTPUT_BASE="/data/waste/volume-estimation/output/da3metric/geojson_joint"
+GEOJSON="/data/waste/volume-estimation/dataset/processed_dbgt_added/dataset_dual_split.geojson"
+RGB_STATS="/data/waste/volume-estimation/dataset/processed_dbgt_added/wv3_rgb_stats.json"
+OUTPUT_BASE="/data/waste/volume-estimation/output/da3metric/geojson_joint_dbgt_added"
 
 # ---------------------------------------------------------------------------
 # Phase 1: Transfer Learning, frozen backbone
@@ -20,7 +20,7 @@ OUTPUT_BASE="/data/waste/volume-estimation/output/da3metric/geojson_joint"
 TL_EPOCHS="${TL_EPOCHS:-100}"
 TL_LR="${TL_LR:-1e-4}"
 TL_PATIENCE="${TL_PATIENCE:-15}"
-TL_BATCH_SIZE="${TL_BATCH_SIZE:-16}"
+TL_BATCH_SIZE="${TL_BATCH_SIZE:-10}"
 TL_WARMUP_EPOCHS="${TL_WARMUP_EPOCHS:-2}"
 
 # ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ TL_WARMUP_EPOCHS="${TL_WARMUP_EPOCHS:-2}"
 FT_EPOCHS="${FT_EPOCHS:-100}"
 FT_LR="${FT_LR:-1e-5}"
 FT_PATIENCE="${FT_PATIENCE:-15}"
-FT_BATCH_SIZE="${FT_BATCH_SIZE:-8}"
+FT_BATCH_SIZE="${FT_BATCH_SIZE:-6}"
 FT_WARMUP_EPOCHS="${FT_WARMUP_EPOCHS:-2}"
 FT_RESUME="${FT_RESUME:-}"
 
@@ -37,7 +37,11 @@ FT_RESUME="${FT_RESUME:-}"
 # Shared model, data, loss, and runtime configuration
 # ---------------------------------------------------------------------------
 MODEL_NAME="${MODEL_NAME:-da3metric-large-ndsm}"
+MIN_DEPTH="${MIN_DEPTH:--50.0}"
 MAX_DEPTH="${MAX_DEPTH:-80.0}"
+VIS_MIN_DEPTH="${VIS_MIN_DEPTH:--50.0}"
+VIS_MAX_DEPTH="${VIS_MAX_DEPTH:-80.0}"
+VIS_LOG_SCALE="${VIS_LOG_SCALE:-0.5}"
 PROCESS_RES="${PROCESS_RES:-1024}"
 CROP_SIZE="${CROP_SIZE:-0}"
 EXTRA_DATASET_WEIGHT="${EXTRA_DATASET_WEIGHT:-0.5}"
@@ -91,7 +95,11 @@ common_args() {
         --extra_dataset_weight "${EXTRA_DATASET_WEIGHT}" \
         --sampling_mode "${SAMPLING_MODE}" \
         --model_name "${MODEL_NAME}" \
+        --min_depth "${MIN_DEPTH}" \
         --max_depth "${MAX_DEPTH}" \
+        --vis_min_depth "${VIS_MIN_DEPTH}" \
+        --vis_max_depth "${VIS_MAX_DEPTH}" \
+        --vis_log_scale "${VIS_LOG_SCALE}" \
         --process_res "${PROCESS_RES}" \
         --crop_size "${CROP_SIZE}" \
         --batch_size "${batch_size}" \

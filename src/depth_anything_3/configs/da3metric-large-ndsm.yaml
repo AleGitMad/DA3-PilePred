@@ -24,7 +24,7 @@ head:
 
   dim_in: 1024
   output_dim: 1
-  activation: sigmoid
+  activation: linear
   features: 256
   out_channels: [256, 512, 1024, 1024]
   use_sky_head: False
