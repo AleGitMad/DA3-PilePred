@@ -36,6 +36,7 @@ class WV3GeoJSONDataset(Dataset):
         max_depth: float = 80.0,
         dataset_id: int = 1,
         min_depth: float = -50.0,
+        rgb_gamma: tuple[float, float, float] | list[float] | None = None,
     ):
         self.geojson_path = Path(geojson_path)
         self.process_res = process_res
@@ -46,6 +47,18 @@ class WV3GeoJSONDataset(Dataset):
         self.dataset_id = dataset_id
         if self.min_depth >= self.max_depth:
             raise ValueError("min_depth must be smaller than max_depth")
+        if rgb_gamma is None:
+            self.rgb_gamma = None
+        else:
+            self.rgb_gamma = np.asarray(rgb_gamma, dtype=np.float32)
+            if self.rgb_gamma.shape != (3,):
+                raise ValueError("rgb_gamma must contain three RGB values")
+            if not np.all(np.isfinite(self.rgb_gamma)) or np.any(
+                self.rgb_gamma <= 0
+            ):
+                raise ValueError(
+                    "Every rgb_gamma value must be finite and greater than zero"
+                )
 
         data = json.loads(self.geojson_path.read_text())
         if data.get("type") != "FeatureCollection" or not isinstance(
@@ -127,6 +140,9 @@ class WV3GeoJSONDataset(Dataset):
         image = np.clip((image - self.rgb_low[:, None, None]) /
                         (self.rgb_high - self.rgb_low)[:, None, None], 0.0, 1.0)
         image[~valid_rgb] = 0.0
+        if self.rgb_gamma is not None:
+            np.power(image, self.rgb_gamma[:, None, None], out=image)
+            image[~valid_rgb] = 0.0
         rgb = torch.from_numpy(image)
 
         with rasterio.open(ndsm_path) as src:

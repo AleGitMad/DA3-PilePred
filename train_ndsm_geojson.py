@@ -35,6 +35,14 @@ def arguments() -> argparse.Namespace:
     p.add_argument("--data_root", required=True)
     p.add_argument("--geojson", required=True)
     p.add_argument("--rgb_stats", required=True)
+    p.add_argument(
+        "--wv3_gamma",
+        type=float,
+        nargs=3,
+        metavar=("R", "G", "B"),
+        default=None,
+        help="RGB gamma applied to WV3 after the percentile stretch",
+    )
     p.add_argument("--output_dir", default="./checkpoints/da3_ndsm_geojson")
     p.add_argument("--extra_dataset_weight", type=float, default=0.5)
     p.add_argument(
@@ -290,6 +298,11 @@ def main() -> None:
         raise SystemExit("val_interval and save_interval must be positive")
     if args.min_depth >= args.max_depth:
         raise SystemExit("min_depth must be smaller than max_depth")
+    if args.wv3_gamma is not None and (
+        not np.all(np.isfinite(args.wv3_gamma))
+        or np.any(np.asarray(args.wv3_gamma) <= 0)
+    ):
+        raise SystemExit("wv3_gamma values must be finite and greater than zero")
     if args.vis_max_depth is None:
         args.vis_max_depth = args.max_depth
     if not args.vis_min_depth < 0.0 < args.vis_max_depth:
@@ -315,6 +328,7 @@ def main() -> None:
         crop_size=args.crop_size,
         max_depth=args.max_depth,
         min_depth=args.min_depth,
+        rgb_gamma=args.wv3_gamma,
     )
     wv3_val = WV3GeoJSONDataset(
         geojson_path=args.geojson,
@@ -325,6 +339,7 @@ def main() -> None:
         crop_size=args.crop_size,
         max_depth=args.max_depth,
         min_depth=args.min_depth,
+        rgb_gamma=args.wv3_gamma,
     )
     joint = ConcatDataset([dfc_train, wv3_train])
     n19, nwv3 = len(dfc_train), len(wv3_train)

@@ -5,6 +5,7 @@ set -euo pipefail
 #   ./train_ndsm_geojson.sh                  # TL followed by FT
 #   RUN_TL=false ./train_ndsm_geojson.sh     # skip TL, use existing TL weights
 #   RUN_FT=false ./train_ndsm_geojson.sh     # run only TL
+#   WV3_GAMMA="0.53 0.56 0.51" OUTPUT_BASE=/path/to/gamma_run ./train_ndsm_geojson.sh
 
 # ---------------------------------------------------------------------------
 # Data and output
@@ -12,7 +13,7 @@ set -euo pipefail
 DFC19_ROOT="/data/waste/volume-estimation/dfc19"
 GEOJSON="/data/waste/volume-estimation/dataset/processed_dbgt_added/dataset_dual_split.geojson"
 RGB_STATS="/data/waste/volume-estimation/dataset/processed_dbgt_added/wv3_rgb_stats.json"
-OUTPUT_BASE="/data/waste/volume-estimation/output/da3metric/geojson_joint_dbgt_added"
+OUTPUT_BASE="${OUTPUT_BASE:-/data/waste/volume-estimation/output/da3metric/geojson_joint_dbgt_added}"
 
 # ---------------------------------------------------------------------------
 # Phase 1: Transfer Learning, frozen backbone
@@ -46,6 +47,7 @@ PROCESS_RES="${PROCESS_RES:-1024}"
 CROP_SIZE="${CROP_SIZE:-0}"
 EXTRA_DATASET_WEIGHT="${EXTRA_DATASET_WEIGHT:-0.5}"
 SAMPLING_MODE="${SAMPLING_MODE:-shuffle}"
+WV3_GAMMA="${WV3_GAMMA:-}"
 GRAD_WEIGHT="${GRAD_WEIGHT:-0.25}"
 GRAD_SCALES="${GRAD_SCALES:-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-0.01}"
@@ -76,6 +78,19 @@ done
 if [[ "${EXTRA_DATASET_WEIGHT}" == "0" || "${EXTRA_DATASET_WEIGHT}" == "1" ]]; then
     echo "[ERROR] EXTRA_DATASET_WEIGHT must be strictly between 0 and 1 for joint training"
     exit 1
+fi
+
+WV3_GAMMA_ARGS=()
+if [[ -n "${WV3_GAMMA}" ]]; then
+    read -r -a WV3_GAMMA_VALUES <<< "${WV3_GAMMA}"
+    if [[ "${#WV3_GAMMA_VALUES[@]}" -ne 3 ]]; then
+        echo "[ERROR] WV3_GAMMA must contain exactly three values: R G B"
+        exit 1
+    fi
+    WV3_GAMMA_ARGS=(--wv3_gamma "${WV3_GAMMA_VALUES[@]}")
+    echo "[INFO] WV3 gamma enabled (RGB): ${WV3_GAMMA_VALUES[*]}"
+else
+    echo "[INFO] WV3 gamma disabled"
 fi
 
 export CUDA_VISIBLE_DEVICES="${CUDA_DEVICE}"
@@ -117,6 +132,9 @@ common_args() {
         --val_interval "${VAL_INTERVAL}" \
         --save_interval "${SAVE_INTERVAL}" \
         ${AMP}
+    if [[ "${#WV3_GAMMA_ARGS[@]}" -gt 0 ]]; then
+        printf '%s\n' "${WV3_GAMMA_ARGS[@]}"
+    fi
 }
 
 if [[ "${RUN_TL}" == "true" ]]; then
