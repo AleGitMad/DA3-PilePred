@@ -12,7 +12,7 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
-from matplotlib.colors import LinearSegmentedColormap
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch.cuda.amp import GradScaler, autocast
@@ -54,10 +54,10 @@ def arguments() -> argparse.Namespace:
     p.add_argument("--process_res", type=int, default=1024)
     p.add_argument("--crop_size", type=int, default=0)
     p.add_argument("--num_workers", type=int, default=4)
-    p.add_argument("--model_name", default="da3metric-large-ndsm")
+    p.add_argument("--model_name", default="da3metric-large-ndsm-positive")
     p.add_argument("--min_depth", type=float, default=-50.0)
     p.add_argument("--max_depth", type=float, default=80.0)
-    p.add_argument("--vis_min_depth", type=float, default=-50.0)
+    p.add_argument("--vis_min_depth", type=float, default=0.0)
     p.add_argument("--vis_max_depth", type=float, default=None)
     p.add_argument("--vis_log_scale", type=float, default=0.5)
     p.add_argument("--batch_size", type=int, default=4)
@@ -88,42 +88,25 @@ IMAGENET_STD = torch.tensor([0.229, 0.224, 0.225])
 METRIC_KEYS = (
     "MAE",
     "rmse",
-    "signed_s1",
-    "signed_delta1",
+    "s1",
+    "delta1",
     "protected_s1",
     "protected_delta1",
 )
-SIGNED_NDSM_CMAP = LinearSegmentedColormap.from_list(
-    "signed_ndsm",
-    (
-        (0.00, "#163b9f"),  # most negative: deep blue
-        (0.25, "#249dd8"),  # negative: cyan-blue
-        (0.50, "#32a852"),  # zero: green
-        (0.75, "#f28e2b"),  # positive: orange
-        (1.00, "#b2182b"),  # most positive: deep red
-    ),
-)
 
 
-def colorize_signed(
+def colorize(
     value: torch.Tensor,
     vmin: float,
     vmax: float,
     log_scale: float,
 ) -> torch.Tensor:
     array = value.detach().float().cpu().numpy()
-    normalized = np.empty_like(array)
-    negative = array < 0.0
-    negative_strength = np.log1p(-array[negative] / log_scale) / np.log1p(
-        -vmin / log_scale
-    )
-    positive_strength = np.log1p(array[~negative] / log_scale) / np.log1p(
-        vmax / log_scale
-    )
-    normalized[negative] = 0.5 * (1.0 - negative_strength)
-    normalized[~negative] = 0.5 + 0.5 * positive_strength
-    normalized = np.clip(normalized, 0.0, 1.0)
-    colors = SIGNED_NDSM_CMAP(normalized)[..., :3]
+    if vmax - vmin > 1e-6:
+        normalized = np.clip((array - vmin) / (vmax - vmin), 0.0, 1.0)
+    else:
+        normalized = np.zeros_like(array)
+    colors = plt.get_cmap("turbo")(normalized)[..., :3]
     return torch.from_numpy(colors).permute(2, 0, 1).float()
 
 
@@ -147,10 +130,10 @@ def add_visuals(
     mask = valid[0].detach()
     gt[~mask] = 0.0
     pred[~mask] = 0.0
-    gt_color = colorize_signed(
+    gt_color = colorize(
         gt, vis_min_depth, vis_max_depth, vis_log_scale
     )
-    pred_color = colorize_signed(
+    pred_color = colorize(
         pred, vis_min_depth, vis_max_depth, vis_log_scale
     )
     invalid = ~mask.cpu()
@@ -166,8 +149,8 @@ def format_metrics(metrics: dict[str, float]) -> str:
     return (
         f"loss={metrics['loss']:.4f} MAE={metrics['MAE']:.4f} "
         f"RMSE={metrics['rmse']:.4f} "
-        f"signed_s1={metrics['signed_s1']:.4f} "
-        f"signed_delta1={metrics['signed_delta1']:.4f} "
+        f"s1={metrics['s1']:.4f} "
+        f"delta1={metrics['delta1']:.4f} "
         f"protected_s1={metrics['protected_s1']:.4f} "
         f"protected_delta1={metrics['protected_delta1']:.4f}"
     )
@@ -193,7 +176,7 @@ def load_model(args, device):
 
 @torch.no_grad()
 def init_head_bias(model, datasets, max_depth: float, weights=(0.5, 0.5), num_samples=100):
-    """Set the linear head bias near the weighted mean training target."""
+    """Set the sigmoid head bias near the weighted mean training target."""
     total = 0.0
     count = 0.0
     for dataset, dataset_weight in zip(datasets, weights):
@@ -213,7 +196,8 @@ def init_head_bias(model, datasets, max_depth: float, weights=(0.5, 0.5), num_sa
         print("[!] No valid pixels found for head bias initialization")
         return
     mean_depth = total / count
-    bias = float(mean_depth / max_depth)
+    probability = float(np.clip(mean_depth / max_depth, 0.001, 0.999))
+    bias = float(np.log(probability / (1.0 - probability)))
 
     last_conv = model.model.head.scratch.output_conv2[-1]
     if last_conv.bias is not None:
@@ -305,8 +289,8 @@ def main() -> None:
         raise SystemExit("wv3_gamma values must be finite and greater than zero")
     if args.vis_max_depth is None:
         args.vis_max_depth = args.max_depth
-    if not args.vis_min_depth < 0.0 < args.vis_max_depth:
-        raise SystemExit("visualization depth range must contain zero")
+    if not 0.0 <= args.vis_min_depth < args.vis_max_depth:
+        raise SystemExit("visualization depth range must be non-negative and increasing")
     if args.vis_log_scale <= 0.0:
         raise SystemExit("vis_log_scale must be positive")
     if args.crop_size <= 0:

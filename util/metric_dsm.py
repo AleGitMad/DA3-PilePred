@@ -26,6 +26,12 @@ def eval_depth(
         Maximum absolute error accepted inside the zero band.
 
     Returns:
+        s1:
+            Multiplicative accuracy with threshold 1.10.
+
+        delta1:
+            Multiplicative accuracy with threshold 1.25.
+
         signed_s1:
             Sign-aware multiplicative metric with threshold 1.10.
 
@@ -59,6 +65,8 @@ def eval_depth(
         zero = torch.tensor(0.0, device=pred.device)
 
         return {
+            "s1": zero.item(),
+            "delta1": zero.item(),
             "signed_s1": zero.item(),
             "signed_delta1": zero.item(),
             "protected_s1": zero.item(),
@@ -91,6 +99,11 @@ def eval_depth(
         abs_target / abs_pred.clamp_min(eps),
         abs_pred / abs_target.clamp_min(eps),
     )
+
+    # Standard unsigned depth metrics. These are the primary metrics for
+    # non-negative targets and predictions.
+    s1 = (ratio < 1.10).float().mean()
+    delta1 = (ratio < 1.25).float().mean()
 
     # ------------------------------------------------------------------
     # 1. SIGNED metrics WITHOUT protected zero band
@@ -149,6 +162,8 @@ def eval_depth(
     rmse = torch.sqrt(torch.mean(diff ** 2))
 
     return {
+        "s1": s1.item(),
+        "delta1": delta1.item(),
         "signed_s1": signed_s1.item(),
         "signed_delta1": signed_delta1.item(),
         "protected_s1": protected_s1.item(),

@@ -17,6 +17,18 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 RGB_BANDS = (5, 3, 2)
 
 
+def shift_valid_min_to_zero(
+    depth: torch.Tensor,
+    valid_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Shift valid elevations so every sample has a minimum height of zero."""
+    depth = depth.clone()
+    if valid_mask.any():
+        depth[valid_mask] -= depth[valid_mask].min()
+    depth[~valid_mask] = 0.0
+    return depth
+
+
 class WV3GeoJSONDataset(Dataset):
     """RGB/nDSM dataset backed by a split GeoJSON feature collection.
 
@@ -151,7 +163,9 @@ class WV3GeoJSONDataset(Dataset):
         valid = np.isfinite(ndsm)
         if ndsm_nodata is not None and not np.isnan(ndsm_nodata):
             valid &= ndsm != ndsm_nodata
-        valid &= (ndsm >= self.min_depth) & (ndsm <= self.max_depth)
+        # max_depth is applied to the shifted height below, not to the source
+        # elevation, so negative source values can be translated upward.
+        valid &= ndsm > self.min_depth
         ndsm[~valid] = 0.0
         target = torch.from_numpy(ndsm).unsqueeze(0)
         mask = torch.from_numpy(valid).unsqueeze(0)
@@ -165,11 +179,12 @@ class WV3GeoJSONDataset(Dataset):
         )
         target = target.squeeze(0)
         mask = mask.squeeze(0)
+        target = shift_valid_min_to_zero(target, mask)
+        mask &= target <= self.max_depth
+        target[~mask] = 0.0
         if self.augment:
             if random.random() > 0.5:
                 rgb, target, mask = TF.hflip(rgb), TF.hflip(target), TF.hflip(mask)
-            if random.random() > 0.5:
-                rgb, target, mask = TF.vflip(rgb), TF.vflip(target), TF.vflip(mask)
             if self.crop_size is not None and height > self.crop_size and width > self.crop_size:
                 top = random.randint(0, height - self.crop_size)
                 left = random.randint(0, width - self.crop_size)

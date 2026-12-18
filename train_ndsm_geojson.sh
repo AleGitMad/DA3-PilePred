@@ -13,7 +13,7 @@ set -euo pipefail
 DFC19_ROOT="/data/waste/volume-estimation/dfc19"
 GEOJSON="/data/waste/volume-estimation/dataset/processed_dbgt_added/dataset_dual_split.geojson"
 RGB_STATS="/data/waste/volume-estimation/dataset/processed_dbgt_added/wv3_rgb_stats.json"
-OUTPUT_BASE="${OUTPUT_BASE:-/data/waste/volume-estimation/output/da3metric/geojson_joint_dbgt_added}"
+OUTPUT_BASE="${OUTPUT_BASE:-/data/waste/volume-estimation/output/da3metric/geojson_joint_dbgt_added_positive}"
 
 # ---------------------------------------------------------------------------
 # Phase 1: Transfer Learning, frozen backbone
@@ -37,10 +37,10 @@ FT_RESUME="${FT_RESUME:-}"
 # ---------------------------------------------------------------------------
 # Shared model, data, loss, and runtime configuration
 # ---------------------------------------------------------------------------
-MODEL_NAME="${MODEL_NAME:-da3metric-large-ndsm}"
+MODEL_NAME="${MODEL_NAME:-da3metric-large-ndsm-positive}"
 MIN_DEPTH="${MIN_DEPTH:--50.0}"
 MAX_DEPTH="${MAX_DEPTH:-80.0}"
-VIS_MIN_DEPTH="${VIS_MIN_DEPTH:--50.0}"
+VIS_MIN_DEPTH="${VIS_MIN_DEPTH:-0.0}"
 VIS_MAX_DEPTH="${VIS_MAX_DEPTH:-80.0}"
 VIS_LOG_SCALE="${VIS_LOG_SCALE:-0.5}"
 PROCESS_RES="${PROCESS_RES:-1024}"
